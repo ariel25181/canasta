@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#3E8E5A">
-<meta name="app-version" content="2026-11-22T18:00">
+<meta name="app-version" content="2026-12-07T18:30">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -72,6 +72,7 @@ input,select,textarea{font:inherit;font-size:16px !important;resize:vertical;wid
 .it{display:grid;grid-template-columns:minmax(0,1fr) 56px 90px 36px;gap:6px;margin-bottom:6px}
 .fields{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-bottom:12px;min-width:0;max-width:100%}.fields>*{min-width:0;max-width:100%}
 nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--ln);display:flex;justify-content:space-around;align-items:center;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+nav[hidden]{display:none !important}
 nav button{background:none;color:var(--mu);padding:6px 8px;font-size:.78rem;display:flex;flex-direction:column;align-items:center;gap:2px}
 nav button.on{color:var(--g)}
 nav button.scan{background:var(--g);color:#fff;border-radius:50%;width:60px;height:60px;margin-top:-28px;font-size:1.6rem;justify-content:center;box-shadow:0 4px 12px rgba(62,142,90,.4)}
@@ -1063,6 +1064,10 @@ function show(k,h,silent){
 const safe=()=>!(document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName));
 
 /* ---------- Auth ---------- */
+function isNetAuthErr(e){
+  const s=String(e?.name||'')+' '+String(e?.message||e?.msg||e?.error_description||e||'');
+  return /NetworkError|Failed to fetch|Load failed|AbortError|TimeoutError|AuthRetryableFetchError|ERR_NETWORK|fetch/i.test(s);
+}
 function explainAuth(e){
   const m=String(e?.message||e?.msg||e||""),c=String(e?.code||e?.error_code||"");
   if(/over_email_send_rate_limit|rate limit|security purposes.*seconds/i.test(m+c)){
@@ -1073,7 +1078,10 @@ function explainAuth(e){
   if(/Email not confirmed|email_not_confirmed|not confirmed/i.test(m+c))return "Falta confirmar tu email. Si ya abriste el enlace de tu correo, tu cuenta ya está activa: intentá ingresar ahora. Si no te llegó, revisá la carpeta Spam.";
   if(/Invalid login credentials|invalid_credentials/i.test(m+c))return "Email o contraseña incorrectos. Revisá los datos e intentá de nuevo.";
   if(/Password should be at least 6/i.test(m))return "La contraseña debe tener al menos 6 caracteres.";
-  if(/NetworkError|Failed to fetch/i.test(m))return "Problema de conexión. Revisá tu internet y volvé a intentar.";
+  if(isNetAuthErr(e)){
+    if(typeof navigator!=='undefined'&&navigator.onLine===false)return "Sin conexión a internet. Activá Wi-Fi o datos móviles y volvé a intentar.";
+    return "No se pudo conectar con el servidor de inicio de sesión (microcorte o bloqueo de red/DNS en datos móviles). Reintentá, cambiá a Wi-Fi o desactivá VPN/DNS privado.";
+  }
   return m;
 }
 async function resendConfirmation(email){
@@ -1234,6 +1242,42 @@ async function submitNewPassword(){
     if(btn)btn.disabled=false;
   }
 }
+async function resilientSignIn(email,password){
+  const delays=[450,1000];
+  let lastRes={data:null,error:null};
+  for(let attempt=0;attempt<=delays.length;attempt++){
+    try{
+      const res=await sb.auth.signInWithPassword({email,password});
+      lastRes=res||{data:null,error:null};
+      if(!lastRes.error)return lastRes;
+      if(!isNetAuthErr(lastRes.error))return lastRes;
+    }catch(err){
+      lastRes={data:null,error:err};
+      if(!isNetAuthErr(err))return lastRes;
+    }
+    if(attempt<delays.length){
+      await new Promise(r=>setTimeout(r,delays[attempt]));
+    }
+  }
+  try{
+    if(!/github\.io$/i.test(location.hostname)){
+      const r=await fetch('/api/canasta/auth/signin',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({email,password}),
+        signal:typeof AbortSignal!=='undefined'&&AbortSignal.timeout?AbortSignal.timeout(10000):undefined
+      });
+      const j=await r.json().catch(()=>({}));
+      if(r.ok&&j?.access_token&&j?.refresh_token&&typeof sb.auth.setSession==='function'){
+        const sr=await sb.auth.setSession({access_token:j.access_token,refresh_token:j.refresh_token});
+        if(!sr?.error)return sr;
+      }else if(r.status>=400&&r.status<500&&j?.error){
+        return {data:null,error:{message:j.error,code:j.error_code||''}};
+      }
+    }
+  }catch(_){}
+  return lastRes;
+}
 async function auth(k){
   if(window._authing)return;
   const emEl=$('#em'),pwEl=$('#pw');
@@ -1246,7 +1290,7 @@ async function auth(k){
   toast(k==='in'?"Iniciando sesión…":"Creando tu cuenta…");
   try{
     if(k==='in'){
-      let {data,error}=await sb.auth.signInWithPassword({email,password});
+      let {data,error}=await resilientSignIn(email,password);
       if(error && /email_not_confirmed|not confirmed/i.test(String(error?.message||error?.error_code))){
         // Try auto-confirming via backend if unconfirmed
         try{
@@ -1257,7 +1301,7 @@ async function auth(k){
           });
           if(cr.ok){
             // Retry sign in immediately
-            const retry=await sb.auth.signInWithPassword({email,password});
+            const retry=await resilientSignIn(email,password);
             if(!retry.error){boot();return;}
           }
         }catch(_){}
@@ -1285,7 +1329,7 @@ async function auth(k){
         if(r.ok && resJson.success){
           createdViaServer=true;
           // Sign in directly
-          const {error:inErr}=await sb.auth.signInWithPassword({email,password});
+          const {error:inErr}=await resilientSignIn(email,password);
           if(!inErr){
             toast("¡Cuenta creada con éxito!");
             boot();
@@ -1336,13 +1380,23 @@ async function boot(){
   if(/type=recovery/i.test(hash)||sp.get('type')==='recovery'){
     return newPasswordUI();
   }
-  const {data}=await sb.auth.getSession();
+  let sessRes=await sb.auth.getSession().catch(e=>({data:{session:null},error:e}));
+  if(!sessRes?.data?.session && sessRes?.error && isNetAuthErr(sessRes.error)){
+    await new Promise(r=>setTimeout(r,500));
+    sessRes=await sb.auth.getSession().catch(e=>({data:{session:null},error:e}));
+  }
+  const data=sessRes?.data||{};
   user=data.session?.user||null;
   const wantAdmin=/#admin\b/i.test(hash)||sp.get('v')==='admin'||sp.get('view')==='admin';
   if(user && hash && /access_token/i.test(hash)){
     try{history.replaceState(null,'',location.pathname+location.search)}catch(_){}
   }
-  if(!user)return login();
+  if(!user){
+    if(sessRes?.error && isNetAuthErr(sessRes.error)){
+      return login(explainAuth(sessRes.error));
+    }
+    return login();
+  }
   window._lastUid=user.id;
   try{localStorage.setItem('last_uid',user.id)}catch(_){}
   if(user?.user_metadata?.tour_off || user?.user_metadata?.tour_seen){
@@ -3278,8 +3332,8 @@ addEventListener('resize',()=>{if(tourOpen)tourShow()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&tourOpen)tourEnd()});
 
 /* ---------- Novedades y Agradecimientos (Guided Tour Popup) ---------- */
-let NOVEDADES_VER="2026-11-24-canasta-v40-3x2i";
-const PR_NOVEDADES_NOTE="Jerarquía Rubro ➔ Categoría ➔ Subcategoría ➔ Tags en vivo, exclusiones 100% manuales en Admin, fix suprema de pollo y tickets CAN-00016 al CAN-00020.";
+let NOVEDADES_VER="2026-12-07-canasta-v41-bg3d";
+const PR_NOVEDADES_NOTE="Inicio de sesión más resiliente en datos móviles con reintentos automáticos, barra de navegación oculta al estar deslogueado y Service Worker mejorado (canasta-v41).";
 let novedadesStep=0;
 
 const NOVEDADES_SLIDES=[
