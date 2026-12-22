@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#3E8E5A">
-<meta name="app-version" content="2026-12-07T18:30">
+<meta name="app-version" content="2026-12-22T01:55">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -37,6 +37,64 @@ document.addEventListener('touchend', function(e) {
   }
   _lastTouchEnd = now;
 }, { passive: false });
+window._bootDone = false;
+window._escBoot = function(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+  });
+};
+window._resetAppCache = function() {
+  try {
+    var tasks = [];
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+      tasks.push(navigator.serviceWorker.getRegistrations().then(function(rs) {
+        return Promise.all(rs.map(function(r) { return r.unregister(); }));
+      }));
+    }
+    if (window.caches && caches.keys) {
+      tasks.push(caches.keys().then(function(ks) {
+        return Promise.all(ks.map(function(k) { return caches.delete(k); }));
+      }));
+    }
+    Promise.all(tasks).finally(function() { location.reload(); });
+  } catch (_) {
+    location.reload();
+  }
+};
+window._showBootError = function(title, detail) {
+  var el = document.getElementById('app');
+  var nav = document.getElementById('nav');
+  if (nav) nav.hidden = true;
+  if (!el) return;
+  el.innerHTML = '<h1>🧺 Canasta</h1><div class="card" style="text-align:center">'
+    + '<div style="font-size:2.2rem;margin-bottom:8px">⚠️</div>'
+    + '<h2 style="margin:0 0 8px">' + window._escBoot(title || 'No se pudo cargar Canasta') + '</h2>'
+    + '<p class="mu" style="margin:0 0 14px">' + window._escBoot(detail || 'La conexión tardó demasiado o falló un recurso externo. Probá reintentar.') + '</p>'
+    + '<div style="display:flex;flex-direction:column;gap:8px">'
+    + '<button type="button" onclick="location.reload()">Reintentar</button>'
+    + '<button type="button" class="ghost" onclick="window._resetAppCache()">Limpiar caché y recargar</button>'
+    + '</div></div>';
+  window._bootDone = true;
+};
+window.addEventListener('error', function(ev) {
+  if (window._bootDone) return;
+  if (ev && ev.target && ev.target.tagName === 'SCRIPT') return;
+  var msg = (ev && ev.message) ? String(ev.message) : '';
+  if (/ResizeObserver|Script error/i.test(msg)) return;
+  window._showBootError('No se pudo iniciar la app', msg || 'Error inesperado al iniciar.');
+});
+window.addEventListener('unhandledrejection', function(ev) {
+  if (window._bootDone) return;
+  var r = ev && ev.reason;
+  var msg = r ? String(r.message || r) : '';
+  if (!msg) return;
+  window._showBootError('Problema al cargar Canasta', 'No pudimos iniciar tu sesión en este momento. Revisá tu conexión y reintentá.');
+});
+setTimeout(function() {
+  if (!window._bootDone) {
+    window._showBootError('La carga está tardando demasiado', 'Tu conexión móvil puede estar lenta o bloqueando la carga inicial. Tocá "Reintentar" o cambiá a Wi-Fi.');
+  }
+}, 10000);
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -268,7 +326,7 @@ mark.hl{background:#fef08a;color:#0f172a;padding:0 2px;border-radius:3px;font-we
     <div id="mmsg" style="padding:12px 16px calc(14px + env(safe-area-inset-bottom, 14px));background:#fff;border-top:1.5px solid var(--ln);flex-shrink:0"></div>
   </div>
 </div>
-<main id="app"></main>
+<main id="app"><div style="text-align:center;padding:64px 16px"><div style="font-size:2.6rem;margin-bottom:8px">🧺</div><div style="font-weight:800;font-size:1.35rem;color:#23312A;margin-bottom:6px">Canasta</div><div class="spin" style="margin:12px auto"></div><p class="mu">Cargando…</p></div></main>
 <nav id="nav" hidden>
   <button data-v="home">🏠<span>Inicio</span></button>
   <button data-v="prices">🔎<span>Precios</span></button>
@@ -280,7 +338,46 @@ mark.hl{background:#fef08a;color:#0f172a;padding:0 2px;border-radius:3px;font-we
 <script>
 // 1) Pegá acá los datos de tu proyecto de Supabase (Settings > API)
 const SB_URL='https://ddzklkweeftwqqbaozty.supabase.co', SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRkemtsa3dlZWZ0d3FxYmFvenR5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTEzMjA0OTEsImV4cCI6MjEwNjg5NjQ5MX0.Ma79cMLtflb7cA2nCbj_NwwFDmLR2QC-2ElunLy9D6E';
-const sb=supabase.createClient(SB_URL,SB_KEY);
+function _timedSbFetch(input,init){
+  var ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+  var tid=ctrl?setTimeout(function(){try{ctrl.abort()}catch(_){}},12000):null;
+  var opts=Object.assign({},init||{});
+  if(ctrl&&!opts.signal)opts.signal=ctrl.signal;
+  return fetch(input,opts).finally(function(){if(tid)clearTimeout(tid)});
+}
+function _safeAuthLock(name,acquireTimeout,fn){
+  if(typeof navigator==='undefined'||!navigator.locks||typeof navigator.locks.request!=='function'){
+    return fn();
+  }
+  return new Promise(function(resolve,reject){
+    var settled=false;
+    var done=function(ok,val){if(settled)return;settled=true;ok?resolve(val):reject(val)};
+    var timer=setTimeout(function(){
+      if(!settled){Promise.resolve().then(fn).then(function(v){done(true,v)},function(e){done(false,e)})}
+    },2500);
+    try{
+      navigator.locks.request(name,{mode:'exclusive'},function(){
+        clearTimeout(timer);
+        if(settled)return;
+        return fn();
+      }).then(function(v){clearTimeout(timer);done(true,v)},function(e){clearTimeout(timer);if(!settled){Promise.resolve().then(fn).then(function(v){done(true,v)},function(err){done(false,err)})}});
+    }catch(_){
+      clearTimeout(timer);
+      Promise.resolve().then(fn).then(function(v){done(true,v)},function(e){done(false,e)});
+    }
+  });
+}
+function _withTimeout(p,ms,fallback){
+  return new Promise(function(resolve){
+    var done=false;
+    var t=setTimeout(function(){if(!done){done=true;resolve(fallback)}},ms);
+    Promise.resolve(p).then(function(v){if(!done){done=true;clearTimeout(t);resolve(v)}},function(e){if(!done){done=true;clearTimeout(t);resolve(typeof fallback==='function'?fallback(e):{data:{session:null},error:e})}});
+  });
+}
+const _hasSbLib=typeof supabase!=='undefined'&&supabase&&typeof supabase.createClient==='function';
+const _stubChain=function(){var c={};['select','gte','lte','gt','lt','eq','neq','in','or','order','limit','insert','update','delete','upsert','single'].forEach(function(m){c[m]=function(){return c}});c.then=function(ok){return Promise.resolve({data:null,error:{message:'Librería de conexión no cargada'}}).then(ok)};return c};
+const sb=_hasSbLib?(()=>{try{return supabase.createClient(SB_URL,SB_KEY,{global:{fetch:_timedSbFetch},auth:{lock:_safeAuthLock,persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}})}catch(e){return null}})():null;
+const _sbSafe=sb||{auth:{getSession:async()=>({data:{session:null},error:{message:'Librería de conexión no cargada'}}),getUser:async()=>({data:{user:null},error:{message:'Librería de conexión no cargada'}}),signInWithPassword:async()=>({data:null,error:{message:'Failed to fetch'}}),signUp:async()=>({data:null,error:{message:'Failed to fetch'}}),signOut:async()=>({error:null}),resetPasswordForEmail:async()=>({error:{message:'Failed to fetch'}}),resend:async()=>({error:{message:'Failed to fetch'}}),updateUser:async()=>({error:{message:'Failed to fetch'}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe:()=>{}}}})},from:_stubChain,rpc:async()=>({data:null,error:{message:'Librería de conexión no cargada'}})};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const r2=n=>Math.round(((Number(n)||0)+Number.EPSILON)*100)/100;
@@ -1099,10 +1196,13 @@ async function resendConfirmation(email){
     toast("No se pudo reenviar. Intentá en unos minutos.");
   }
 }
-function login(msg){
+function login(msg,opts){
+  window._bootDone=true;
   $('#nav').hidden=true;
+  const showRetry=opts&&opts.retry;
   app(`<h1>🧺 Canasta</h1><div class="card"><p>Registrá tus compras del súper y mirá cómo cambian los precios.</p>
   ${msg?`<p class="mu" style="background:#fff3cd;border-radius:10px;padding:8px 10px;color:#7a5901">${esc(msg)}</p>`:""}
+  ${showRetry?`<div style="display:flex;gap:8px;margin-bottom:10px"><button type="button" onclick="location.reload()" style="flex:1">🔄 Reintentar conexión</button><button type="button" class="ghost" onclick="window._resetAppCache()" style="flex:1">Limpiar caché</button></div>`:""}
   <form onsubmit="event.preventDefault();auth('in')" class="fields">
     <input id="em" type="email" placeholder="Email" autocomplete="email" required>
     <input id="pw" type="password" placeholder="Contraseña (mín. 6)" autocomplete="current-password" required>
@@ -1375,29 +1475,43 @@ async function auth(k){
   }
 }
 async function boot(){
-  const hash=location.hash||'';
-  const sp=new URLSearchParams(location.search);
-  if(/type=recovery/i.test(hash)||sp.get('type')==='recovery'){
-    return newPasswordUI();
-  }
-  let sessRes=await sb.auth.getSession().catch(e=>({data:{session:null},error:e}));
-  if(!sessRes?.data?.session && sessRes?.error && isNetAuthErr(sessRes.error)){
-    await new Promise(r=>setTimeout(r,500));
-    sessRes=await sb.auth.getSession().catch(e=>({data:{session:null},error:e}));
-  }
-  const data=sessRes?.data||{};
-  user=data.session?.user||null;
-  const wantAdmin=/#admin\b/i.test(hash)||sp.get('v')==='admin'||sp.get('view')==='admin';
-  if(user && hash && /access_token/i.test(hash)){
-    try{history.replaceState(null,'',location.pathname+location.search)}catch(_){}
-  }
-  if(!user){
-    if(sessRes?.error && isNetAuthErr(sessRes.error)){
-      return login(explainAuth(sessRes.error));
+  try{
+    if(!_hasSbLib||!sb){
+      return window._showBootError('No se pudo cargar el módulo de sesión','Revisá tu conexión a internet o desactivá bloqueadores/DNS privado y tocá "Reintentar".');
     }
-    return login();
-  }
-  window._lastUid=user.id;
+    const hash=location.hash||'';
+    const sp=new URLSearchParams(location.search);
+    if(/type=recovery/i.test(hash)||sp.get('type')==='recovery'){
+      window._bootDone=true;
+      return newPasswordUI();
+    }
+    let sessRes=await _withTimeout(
+      sb.auth.getSession().catch(e=>({data:{session:null},error:e})),
+      6000,
+      {data:{session:null},error:{name:'TimeoutError',message:'TimeoutError: getSession timed out'}}
+    );
+    if(!sessRes?.data?.session && sessRes?.error && isNetAuthErr(sessRes.error) && sessRes.error.name!=='TimeoutError'){
+      await new Promise(r=>setTimeout(r,500));
+      sessRes=await _withTimeout(
+        sb.auth.getSession().catch(e=>({data:{session:null},error:e})),
+        4000,
+        {data:{session:null},error:{name:'TimeoutError',message:'TimeoutError: getSession timed out'}}
+      );
+    }
+    const data=sessRes?.data||{};
+    user=data.session?.user||null;
+    const wantAdmin=/#admin\b/i.test(hash)||sp.get('v')==='admin'||sp.get('view')==='admin';
+    if(user && hash && /access_token/i.test(hash)){
+      try{history.replaceState(null,'',location.pathname+location.search)}catch(_){}
+    }
+    if(!user){
+      if(sessRes?.error && isNetAuthErr(sessRes.error)){
+        return login(explainAuth(sessRes.error),{retry:true});
+      }
+      return login();
+    }
+    window._bootDone=true;
+    window._lastUid=user.id;
   try{localStorage.setItem('last_uid',user.id)}catch(_){}
   if(user?.user_metadata?.tour_off || user?.user_metadata?.tour_seen){
     try{localStorage.setItem('tourOff','1')}catch(_){}
@@ -1433,6 +1547,10 @@ async function boot(){
     }).catch(()=>{});
   }
   $('#nav').hidden=false;const g=sessionStorage.getItem('goto');sessionStorage.removeItem('goto');window._manualOut=false;loadSharedSearchRules().catch(()=>{});loadSharedStoreCats().catch(()=>{});go(wantAdmin?'admin':(g||'home'));fixCoords();fixSubcats();autoFx();offerRestore();setTimeout(tourAuto,900);setTimeout(()=>{if(!tourOpen)checkNovedadesAuto()},1400);
+  }catch(err){
+    window._bootDone=true;
+    try{login(explainAuth(err)||'Ocurrió un problema al iniciar. Volvé a intentar.',{retry:true})}catch(_){window._showBootError('No se pudo iniciar la app',String(err?.message||err||''));}
+  }
 }
 
 /* ---------- Navigation ---------- */
@@ -3225,7 +3343,7 @@ async function checkSession(){
   if(!user||window._exp)return;
   await verifyLiveSession({forceServerCheck:true});
 }
-sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY')newPasswordUI();else if(ev==='SIGNED_OUT'&&user&&!window._manualOut)expired()});
+if(sb&&sb.auth&&typeof sb.auth.onAuthStateChange==='function'){sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY')newPasswordUI();else if(ev==='SIGNED_OUT'&&user&&!window._manualOut)expired()});}
 setInterval(()=>{if(user&&!window._exp)checkSession()},30000);
 function offerRestore(){
   const b=readBk();if(!b||!user||b.uid!==user.id)return;
@@ -3332,7 +3450,7 @@ addEventListener('resize',()=>{if(tourOpen)tourShow()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&tourOpen)tourEnd()});
 
 /* ---------- Novedades y Agradecimientos (Guided Tour Popup) ---------- */
-let NOVEDADES_VER="2026-12-07-canasta-v41-bg3d";
+let NOVEDADES_VER="2026-12-22-canasta-v42-6s21";
 const PR_NOVEDADES_NOTE="Inicio de sesión más resiliente en datos móviles con reintentos automáticos, barra de navegación oculta al estar deslogueado y Service Worker mejorado (canasta-v41).";
 let novedadesStep=0;
 
